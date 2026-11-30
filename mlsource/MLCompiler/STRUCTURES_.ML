@@ -2602,10 +2602,31 @@ struct
             val {code = argCodeSource, load = argLoadSource, ...} =
                 structureCode (arg, strName, debugEnv, mkAddr, level)
             (* Match the actual argument to the required arguments. *)
+            val argIdVector = Vector.fromList argIds
+            val typeFns = ref []
+            val typeFnDecs = ref []
             fun getMatchedId(n, isEq) =
-                case #source(List.nth (argIds, n)) of
-                    id as TypeId{idKind=TypeFn _, ...} => (* Have to generate a function here. *)
-                        Global(codeGenerativeId{source=id, isEq=isEq, isDatatype=false(*??*), mkAddr=mkAddr, level=level})
+                case #source(Vector.sub(argIdVector, n)) of
+                    id as TypeId{idKind=TypeFn{uid, arity, ...}, description, ...} =>
+                    let (* Have to generate a function here. *)
+                        val access =
+                            case List.find (fn (u, e, _) => u = uid andalso e = isEq) (!typeFns) of
+                                SOME (_, _, access) => access
+                            |   NONE =>
+                                let
+                                    val addr = mkAddr 1
+                                    val access = Local{addr=ref addr, level=ref level}
+                                    val code = codeGenerativeId{source=id, isEq=isEq, isDatatype=false(*??*), mkAddr=mkAddr, level=level}
+                                in
+                                    typeFnDecs := mkDec(addr, code) :: !typeFnDecs;
+                                    typeFns := (uid, isEq, access) :: !typeFns;
+                                    access
+                                end
+                    in
+                        (* Copy it as for a datatype: same equality function, new ref for its printer. *)
+                        Global(codeGenerativeId{source=makeFreeId(arity, access, isEq, description), isEq=isEq,
+                                                isDatatype=true, mkAddr=mkAddr, level=level})
+                    end
                 |   id => idAccess id
 
             val argCode = applyMatchActions(argLoadSource, matchToArgument, getMatchedId, mkAddr, level)
@@ -2637,7 +2658,7 @@ struct
             (* Evaluate the functor. *)
             {
                 code =
-                    argCodeSource @
+                    argCodeSource @ List.rev(!typeFnDecs) @
                     (mkDec(resAddr, mkEval (functorCode, [argCode])) ::
                      loadIds),
                 load = mkLoadLocal resAddr
